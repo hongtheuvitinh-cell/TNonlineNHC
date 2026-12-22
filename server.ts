@@ -25,8 +25,8 @@ const loadLocalEnvFiles = () => {
 };
 loadLocalEnvFiles();
 
-const CANDIDATE_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-const FAST_CLASSIFY_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+const GENERATION_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+const FAST_CLASSIFY_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-hydrogen'];
 
 const getGeminiApiKey = (): string => {
   const raw = process.env.GEMINI_API_KEY || process.env.API_KEY || '';
@@ -37,7 +37,7 @@ const getAiClient = (): GoogleGenAI => {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error(
-      'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng kiểm tra biến GEMINI_API_KEY trong Settings > Secrets.'
+      'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng dán API Key vào biến GEMINI_API_KEY trong phần Settings > Secrets.'
     );
   }
   return new GoogleGenAI({
@@ -72,7 +72,7 @@ const formatGeminiError = (error: unknown): string => {
     errorStr.includes('overloaded') ||
     errorStr.includes('temporary')
   ) {
-    return "Máy chủ AI của Google đang chịu tải cao tạm thời (Lỗi 503 - High Demand). Hệ thống đã tự động thử các kênh dự phòng, vui lòng thử lại sau vài giây.";
+    return "Máy chủ AI của Google đang chịu tải cao tạm thời (Lỗi 503 - High Demand). Hệ thống đã tự động thử các mô hình dự phòng, vui lòng thử lại sau vài giây.";
   }
   if (
     errorStr.includes('403') ||
@@ -86,7 +86,7 @@ const formatGeminiError = (error: unknown): string => {
     errorStr.includes('RESOURCE_EXHAUSTED') ||
     errorStr.includes('quota')
   ) {
-    return "Lỗi 429 (Vượt quá hạn mức): Tốc độ gọi AI bị giới hạn tạm thời. Vui lòng đợi khoảng 5-10 giây rồi bấm thử lại.";
+    return "Lỗi 429 (Chạm giới hạn token/lượt gọi của gói miễn phí): Hệ thống đã thử lần lượt tất cả các mô hình (3.5 Flash Lite, Helium, Hydrogen) nhưng đều đang hết hạn mức tạm thời. Vui lòng đợi 30–60 giây rồi thử lại, hoặc gắn API Key đã bật thanh toán (Billing) trong Settings > Secrets để tăng hạn mức.";
   }
   if (
     errorStr.includes('API_KEY_INVALID') ||
@@ -98,25 +98,82 @@ const formatGeminiError = (error: unknown): string => {
   return errorStr;
 };
 
+type ThinkingMode = 'minimal' | 'low' | 'default';
+
+const buildConfigForModel = (
+  baseConfig: Record<string, unknown> | undefined,
+  model: string,
+  thinkingMode: ThinkingMode
+): Record<string, unknown> | undefined => {
+  if (thinkingMode === 'default') return baseConfig;
+  const cfg: Record<string, unknown> = { ...(baseConfig || {}) };
+
+  if (model === 'gemini-3.5-flash-lite') {
+    // Mặc định của gemini-3.5-flash-lite đã là minimal (không tốn thinking tokens)
+    return cfg;
+  }
+  if (model === 'gemini-helium') {
+    cfg.thinkingConfig = {
+      thinkingLevel: thinkingMode === 'minimal' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+    };
+    return cfg;
+  }
+  if (model === 'gemini-4-hydrogen') {
+    // gemini-4-hydrogen không hỗ trợ MINIMAL (sẽ báo lỗi 400), mức thấp nhất là LOW
+    cfg.thinkingConfig = {
+      thinkingLevel: ThinkingLevel.LOW,
+    };
+    return cfg;
+  }
+  return cfg;
+};
+
+const safeParseJsonArray = (raw: string | undefined): unknown[] => {
+  if (!raw || typeof raw !== 'string') return [];
+  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    const start = cleaned.indexOf('[');
+    const end = cleaned.lastIndexOf(']');
+    if (start !== -1 && end > start) {
+      try {
+        const parsed = JSON.parse(cleaned.slice(start, end + 1));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+};
+
+const truncateText = (val: unknown, maxLen: number): string => {
+  if (!val) return '';
+  const clean = String(val)
+    .replace(/data:image\/[^;\s]+;base64,[A-Za-z0-9+/=]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+};
+
 const callGeminiWithRetryAndFallback = async (
   ai: GoogleGenAI,
   params: {
     contents: unknown;
     config?: Record<string, unknown>;
   },
-  preferredModels: string[] = CANDIDATE_MODELS,
-  options?: { lowLatencyOnHydrogen?: boolean }
+  preferredModels: string[] = GENERATION_MODELS,
+  options?: { thinkingMode?: ThinkingMode }
 ) => {
   let lastError: unknown = null;
+  const thinkingMode = options?.thinkingMode ?? 'default';
 
   for (let mIdx = 0; mIdx < preferredModels.length; mIdx++) {
     const model = preferredModels[mIdx];
-    const maxRetries = 2;
-
-    const effectiveConfig =
-      options?.lowLatencyOnHydrogen && model === 'gemini-4-hydrogen'
-        ? { ...(params.config || {}), thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-        : params.config;
+    const maxRetries = 1;
+    const effectiveConfig = buildConfigForModel(params.config, model, thinkingMode);
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
@@ -140,18 +197,21 @@ const callGeminiWithRetryAndFallback = async (
           errStr.includes('no longer available') ||
           errStr.includes('is not found for API version');
 
-        const isOverloadedOrUnavailable =
+        const isRateLimited =
+          errStr.includes('RESOURCE_EXHAUSTED') ||
+          errStr.includes('429') ||
+          errStr.includes('quota');
+
+        const isTransientOverload =
           errStr.includes('503') ||
           errStr.includes('UNAVAILABLE') ||
           errStr.includes('high demand') ||
-          errStr.includes('RESOURCE_EXHAUSTED') ||
-          errStr.includes('429') ||
           errStr.includes('500') ||
           errStr.includes('502') ||
           errStr.includes('504') ||
           errStr.includes('overloaded');
 
-        console.warn(`[Gemini API] Model ${model} (lần ${attempt + 1}/${maxRetries + 1}) gặp lỗi:`, errStr);
+        console.warn(`[Gemini API] Model ${model} (lần ${attempt + 1}/${maxRetries + 1}) gặp lỗi:`, errStr.slice(0, 300));
 
         if (isNotFoundOrDeprecated && mIdx < preferredModels.length - 1) {
           console.log(`[Gemini API] Model ${model} không khả dụng (404), chuyển sang: ${preferredModels[mIdx + 1]}`);
@@ -166,13 +226,19 @@ const callGeminiWithRetryAndFallback = async (
           throw err;
         }
 
-        if (isOverloadedOrUnavailable && attempt < maxRetries) {
-          const delayMs = (attempt + 1) * 1200;
+        // Khi gặp 429, chuyển NGAY sang model tiếp theo (vì mỗi model thường có quota riêng trên free tier)
+        if (isRateLimited && mIdx < preferredModels.length - 1) {
+          console.log(`[Gemini API] Model ${model} chạm giới hạn 429, chuyển ngay sang model dự phòng: ${preferredModels[mIdx + 1]}`);
+          break;
+        }
+
+        if ((isTransientOverload || isRateLimited) && attempt < maxRetries) {
+          const delayMs = isRateLimited ? 2500 : 1200;
           await new Promise((res) => setTimeout(res, delayMs));
           continue;
         }
 
-        if (isOverloadedOrUnavailable && mIdx < preferredModels.length - 1) {
+        if (isTransientOverload && mIdx < preferredModels.length - 1) {
           console.log(`[Gemini API] Chuyển sang model dự phòng: ${preferredModels[mIdx + 1]}`);
           break;
         }
@@ -307,41 +373,46 @@ async function startServer() {
           }
         : prompt;
 
-      const response = await callGeminiWithRetryAndFallback(ai, {
-        contents,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                type: { type: Type.STRING },
-                text: { type: Type.STRING },
-                level: { type: Type.STRING, nullable: true },
-                points: { type: Type.NUMBER },
-                options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-                correctAnswer: { type: Type.STRING, nullable: true },
-                solution: { type: Type.STRING },
-                subQuestions: {
-                  type: Type.ARRAY,
-                  nullable: true,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: { type: Type.STRING },
-                      correctAnswer: { type: Type.STRING },
-                      level: { type: Type.STRING, nullable: true },
+      const response = await callGeminiWithRetryAndFallback(
+        ai,
+        {
+          contents,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  type: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                  level: { type: Type.STRING, nullable: true },
+                  points: { type: Type.NUMBER },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+                  correctAnswer: { type: Type.STRING, nullable: true },
+                  solution: { type: Type.STRING },
+                  subQuestions: {
+                    type: Type.ARRAY,
+                    nullable: true,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        text: { type: Type.STRING },
+                        correctAnswer: { type: Type.STRING },
+                        level: { type: Type.STRING, nullable: true },
+                      },
+                      required: ['text', 'correctAnswer'],
                     },
-                    required: ['text', 'correctAnswer'],
                   },
                 },
+                required: ['type', 'text', 'points', 'solution'],
               },
-              required: ['type', 'text', 'points', 'solution'],
             },
           },
         },
-      });
+        GENERATION_MODELS,
+        { thinkingMode: 'low' }
+      );
 
       res.json({ text: response.text || '[]' });
     } catch (error: unknown) {
@@ -423,42 +494,47 @@ async function startServer() {
           }
         : prompt;
 
-      const response = await callGeminiWithRetryAndFallback(ai, {
-        contents,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                chapterName: { type: Type.STRING },
-                type: { type: Type.STRING },
-                text: { type: Type.STRING },
-                level: { type: Type.STRING, nullable: true },
-                points: { type: Type.NUMBER, nullable: true },
-                options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-                correctAnswer: { type: Type.STRING, nullable: true },
-                solution: { type: Type.STRING },
-                subQuestions: {
-                  type: Type.ARRAY,
-                  nullable: true,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: { type: Type.STRING },
-                      correctAnswer: { type: Type.STRING },
-                      level: { type: Type.STRING, nullable: true },
+      const response = await callGeminiWithRetryAndFallback(
+        ai,
+        {
+          contents,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  chapterName: { type: Type.STRING },
+                  type: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                  level: { type: Type.STRING, nullable: true },
+                  points: { type: Type.NUMBER, nullable: true },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+                  correctAnswer: { type: Type.STRING, nullable: true },
+                  solution: { type: Type.STRING },
+                  subQuestions: {
+                    type: Type.ARRAY,
+                    nullable: true,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        text: { type: Type.STRING },
+                        correctAnswer: { type: Type.STRING },
+                        level: { type: Type.STRING, nullable: true },
+                      },
+                      required: ['text', 'correctAnswer'],
                     },
-                    required: ['text', 'correctAnswer'],
                   },
                 },
+                required: ['type', 'text', 'solution'],
               },
-              required: ['type', 'text', 'solution'],
             },
           },
         },
-      });
+        GENERATION_MODELS,
+        { thinkingMode: 'low' }
+      );
 
       res.json({ text: response.text || '[]' });
     } catch (error: unknown) {
@@ -470,48 +546,57 @@ async function startServer() {
     try {
       const ai = getAiClient();
       const { base64Data, withSolution = true } = req.body || {};
-      const instruction = buildExtractionInstruction(Boolean(withSolution));
+      const includeSol = Boolean(withSolution);
+      const instruction = buildExtractionInstruction(includeSol);
 
-      const response = await callGeminiWithRetryAndFallback(ai, {
-        contents: {
-          parts: [
-            { inlineData: { mimeType: 'application/pdf', data: base64Data } },
-            { text: instruction },
-          ],
+      const itemProperties: Record<string, unknown> = {
+        type: { type: Type.STRING },
+        text: { type: Type.STRING },
+        level: { type: Type.STRING, nullable: true },
+        options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+        correctAnswer: { type: Type.STRING, nullable: true },
+        subQuestions: {
+          type: Type.ARRAY,
+          nullable: true,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              text: { type: Type.STRING },
+              correctAnswer: { type: Type.STRING },
+              level: { type: Type.STRING, nullable: true },
+            },
+            required: ['text', 'correctAnswer'],
+          },
         },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                type: { type: Type.STRING },
-                text: { type: Type.STRING },
-                level: { type: Type.STRING, nullable: true },
-                points: { type: Type.NUMBER },
-                options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-                correctAnswer: { type: Type.STRING, nullable: true },
-                solution: { type: Type.STRING, nullable: true },
-                subQuestions: {
-                  type: Type.ARRAY,
-                  nullable: true,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: { type: Type.STRING },
-                      correctAnswer: { type: Type.STRING },
-                      level: { type: Type.STRING, nullable: true },
-                    },
-                    required: ['text', 'correctAnswer'],
-                  },
-                },
+      };
+      if (includeSol) {
+        itemProperties.solution = { type: Type.STRING, nullable: true };
+      }
+
+      const response = await callGeminiWithRetryAndFallback(
+        ai,
+        {
+          contents: {
+            parts: [
+              { inlineData: { mimeType: 'application/pdf', data: base64Data } },
+              { text: instruction },
+            ],
+          },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: itemProperties,
+                required: ['type', 'text'],
               },
-              required: ['type', 'text'],
             },
           },
         },
-      });
+        GENERATION_MODELS,
+        { thinkingMode: 'low' }
+      );
 
       res.json({ text: response.text || '[]' });
     } catch (error: unknown) {
@@ -523,41 +608,52 @@ async function startServer() {
     try {
       const ai = getAiClient();
       const { rawText, withSolution = true } = req.body || {};
-      const instruction = buildExtractionInstruction(Boolean(withSolution));
+      const includeSol = Boolean(withSolution);
+      const instruction = buildExtractionInstruction(includeSol);
 
-      const response = await callGeminiWithRetryAndFallback(ai, {
-        contents: `${instruction}\n\nNỘI DUNG VĂN BẢN CẦN TRÍCH XUẤT:\n${rawText || ''}`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                type: { type: Type.STRING },
-                text: { type: Type.STRING },
-                points: { type: Type.NUMBER },
-                options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-                correctAnswer: { type: Type.STRING, nullable: true },
-                solution: { type: Type.STRING, nullable: true },
-                subQuestions: {
-                  type: Type.ARRAY,
-                  nullable: true,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: { type: Type.STRING },
-                      correctAnswer: { type: Type.STRING },
-                    },
-                    required: ['text', 'correctAnswer'],
-                  },
-                },
+      const itemProperties: Record<string, unknown> = {
+        type: { type: Type.STRING },
+        text: { type: Type.STRING },
+        level: { type: Type.STRING, nullable: true },
+        options: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+        correctAnswer: { type: Type.STRING, nullable: true },
+        subQuestions: {
+          type: Type.ARRAY,
+          nullable: true,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              text: { type: Type.STRING },
+              correctAnswer: { type: Type.STRING },
+              level: { type: Type.STRING, nullable: true },
+            },
+            required: ['text', 'correctAnswer'],
+          },
+        },
+      };
+      if (includeSol) {
+        itemProperties.solution = { type: Type.STRING, nullable: true };
+      }
+
+      const response = await callGeminiWithRetryAndFallback(
+        ai,
+        {
+          contents: `${instruction}\n\nNỘI DUNG VĂN BẢN CẦN TRÍCH XUẤT:\n${rawText || ''}`,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: itemProperties,
+                required: ['type', 'text'],
               },
-              required: ['type', 'text'],
             },
           },
         },
-      });
+        GENERATION_MODELS,
+        { thinkingMode: 'low' }
+      );
 
       res.json({ text: response.text || '[]' });
     } catch (error: unknown) {
@@ -620,20 +716,25 @@ async function startServer() {
     - Chỉ số dưới viết trực tiếp (VD: $v_{max}$, $F_{ms}$, $m_1$, $T_2$).
     4. ĐÁP ÁN ĐÚNG ('correctAnswer'): Nếu câu hỏi chưa có đáp án hoặc bạn tìm ra đáp án đúng, hãy cung cấp nội dung đáp án đúng.`;
 
-      const response = await callGeminiWithRetryAndFallback(ai, {
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              solution: { type: Type.STRING },
-              correctAnswer: { type: Type.STRING, nullable: true },
+      const response = await callGeminiWithRetryAndFallback(
+        ai,
+        {
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                solution: { type: Type.STRING },
+                correctAnswer: { type: Type.STRING, nullable: true },
+              },
+              required: ['solution'],
             },
-            required: ['solution'],
           },
         },
-      });
+        GENERATION_MODELS,
+        { thinkingMode: 'low' }
+      );
 
       res.json({ text: response.text || '{}' });
     } catch (error: unknown) {
@@ -644,67 +745,51 @@ async function startServer() {
   app.post('/api/gemini/classify-chapters', async (req, res) => {
     try {
       const ai = getAiClient();
-      const { batch, chapters, subject = 'Vật lí', grade = '12', offset = 0 } = req.body || {};
+      const { batch, chapters, subject = 'Vật lí', grade = '12' } = req.body || {};
 
-      const chaptersList = Array.isArray(chapters) ? chapters : [];
-      const batchList = Array.isArray(batch) ? batch : [];
+      const chaptersList: { id: string; name: string }[] = Array.isArray(chapters) ? chapters : [];
+      const batchList: {
+        id: string;
+        text?: string;
+        options?: string[];
+        subQuestions?: { text?: string }[];
+      }[] = Array.isArray(batch) ? batch : [];
 
+      if (chaptersList.length === 0 || batchList.length === 0) {
+        return res.json({ text: '[]' });
+      }
+
+      // Nén danh sách chương & câu hỏi bằng chỉ số nguyên (giảm ~60% input token & ~85% output token)
       const chaptersListText = chaptersList
-        .map((c: { id: string; name: string }, idx: number) => `${idx + 1}. [MÃ_CHƯƠNG: "${c.id}"] -> Tên: "${c.name}"`)
+        .map((c, idx) => `${idx}: ${truncateText(c.name, 80)}`)
         .join('\n');
 
-      const detailedQuestionsText = batchList
-        .map(
-          (
-            q: {
-              id: string;
-              text?: string;
-              options?: string[];
-              subQuestions?: { text?: string }[];
-              solution?: string;
-            },
-            idx: number
-          ) => {
-            let textBlock = `=== CÂU ${Number(offset) + idx + 1} [ID: "${q.id}"] ===\nNội dung: ${q.text || ''}`;
-            if (Array.isArray(q.options) && q.options.length > 0) {
-              textBlock += `\nPhương án: ${q.options.join(' | ')}`;
-            }
-            if (Array.isArray(q.subQuestions) && q.subQuestions.length > 0) {
-              textBlock += `\nCác ý Đúng/Sai: ${q.subQuestions.map((s) => s.text || '').join(' | ')}`;
-            }
-            if (q.solution) {
-              textBlock += `\nLời giải tóm tắt: ${q.solution.substring(0, 250)}`;
-            }
-            return textBlock;
+      const questionsText = batchList
+        .map((q, idx) => {
+          let line = `${idx}: ${truncateText(q.text, 240)}`;
+          if (Array.isArray(q.subQuestions) && q.subQuestions.length > 0) {
+            line += ` | Ý: ${q.subQuestions.map((s) => truncateText(s.text, 70)).join('; ')}`;
+          } else if (Array.isArray(q.options) && q.options.length > 0) {
+            line += ` | PA: ${truncateText(q.options.join('/'), 100)}`;
           }
-        )
-        .join('\n\n');
+          return line;
+        })
+        .join('\n');
 
-      const prompt = `Bạn là chuyên gia phân tích chương trình học GDPT 2018 môn ${subject} lớp ${grade}.
-Nhiệm vụ: Đọc kỹ nội dung của ${batchList.length} câu hỏi dưới đây và gán từng câu vào đúng 1 chương trong danh sách chương cho sẵn.
+      const isPhysics = String(subject).toLowerCase().includes('lý') || String(subject).toLowerCase().includes('lí');
+      const physicsNote = isPhysics
+        ? '\nLưu ý Vật lí: "khí lí tưởng/khối khí/đẳng áp/đẳng nhiệt/đẳng tích/Boyle/Charles/pV/T/áp suất khí" -> Khí lí tưởng; "nhiệt dung riêng/chuyển thể/nóng chảy/hóa hơi/nội năng ΔU=A+Q/thang nhiệt độ" -> Vật lí nhiệt.'
+        : '';
 
-DANH SÁCH CHƯƠNG ĐANG CÓ TRONG HỆ THỐNG:
+      const prompt = `Gán chương môn ${subject} ${grade} (GDPT 2018).
+Chương:
 ${chaptersListText}
+${physicsNote}
 
-DANH SÁCH CÂU HỎI CẦN GÁN CHƯƠNG:
-${detailedQuestionsText}
+Câu hỏi (${batchList.length} câu):
+${questionsText}
 
-YÊU CẦU:
-1. Đọc kiến thức trọng tâm của từng câu hỏi để chọn chương phù hợp nhất.
-2. ĐỐI VỚI MÔN VẬT LÍ:
-   - Các câu hỏi về "khối khí", "khí lí tưởng", "đẳng áp", "đẳng nhiệt", "đẳng tích", "phương trình trạng thái pV/T", "định luật Boyle/Charles", "mô hình động học phân tử chất khí", "áp suất khí", "tốc độ căn quân phương" BẮT BUỘC PHẢI THUỘC CHƯƠNG "Khí lí tưởng" (hoặc "Chất khí"), dù đề bài có chứa từ "nhiệt độ" hay "nhiệt độ tuyệt đối".
-   - Các câu hỏi về "nhiệt dung riêng", "nhiệt nóng chảy riêng", "nhiệt hóa hơi riêng", "nhiệt lượng", "thang nhiệt độ", "chuyển thể (nóng chảy, bay hơi, sôi, đông đặc)", "nội năng và nguyên lí 1 NĐLH (ΔU=A+Q)" BẮT BUỘC THUỘC CHƯƠNG "Vật lí nhiệt".
-3. "chapterId" PHẢI là chuỗi [MÃ_CHƯƠNG] của chương tương ứng trong danh sách trên.
-4. "chapterName" là tên chính xác của chương đó.
-
-Trả về JSON Array:
-[
-  {
-    "questionId": "ID_của_câu",
-    "chapterId": "MÃ_CHƯƠNG",
-    "chapterName": "Tên_chương"
-  }
-]`;
+Trả về JSON array [{"i": <chỉ số câu>, "c": <chỉ số chương 0..${chaptersList.length - 1}>}].`;
 
       const response = await callGeminiWithRetryAndFallback(
         ai,
@@ -717,20 +802,33 @@ Trả về JSON Array:
               items: {
                 type: Type.OBJECT,
                 properties: {
-                  questionId: { type: Type.STRING },
-                  chapterId: { type: Type.STRING },
-                  chapterName: { type: Type.STRING },
+                  i: { type: Type.INTEGER },
+                  c: { type: Type.INTEGER },
                 },
-                required: ['questionId', 'chapterId', 'chapterName'],
+                required: ['i', 'c'],
               },
             },
           },
         },
         FAST_CLASSIFY_MODELS,
-        { lowLatencyOnHydrogen: true }
+        { thinkingMode: 'minimal' }
       );
 
-      res.json({ text: response.text || '[]' });
+      const compact = safeParseJsonArray(response.text) as { i?: number; c?: number }[];
+      const mapped = compact
+        .map((item) => {
+          const q = typeof item?.i === 'number' ? batchList[item.i] : undefined;
+          const ch = typeof item?.c === 'number' ? chaptersList[item.c] : undefined;
+          if (!q || !ch) return null;
+          return {
+            questionId: q.id,
+            chapterId: ch.id,
+            chapterName: ch.name,
+          };
+        })
+        .filter(Boolean);
+
+      res.json({ text: JSON.stringify(mapped) });
     } catch (error: unknown) {
       res.status(500).json({ error: formatGeminiError(error) });
     }
@@ -739,73 +837,51 @@ Trả về JSON Array:
   app.post('/api/gemini/classify-levels', async (req, res) => {
     try {
       const ai = getAiClient();
-      const { batch, subject = 'Vật lí', grade = '12', offset = 0 } = req.body || {};
-      const batchList = Array.isArray(batch) ? batch : [];
+      const { batch, subject = 'Vật lí', grade = '12' } = req.body || {};
+      const batchList: {
+        id: string;
+        type: string;
+        text?: string;
+        options?: string[];
+        subQuestions?: { text?: string }[];
+        solution?: string;
+      }[] = Array.isArray(batch) ? batch : [];
 
-      const questionsDetailedText = batchList
-        .map(
-          (
-            q: {
-              id: string;
-              type: string;
-              text?: string;
-              options?: string[];
-              subQuestions?: { text?: string }[];
-              solution?: string;
-            },
-            idx: number
-          ) => {
-            let textBlock = `=== CÂU ${Number(offset) + idx + 1} [ID: "${q.id}"] ===\nDạng câu: ${q.type}\nĐề bài: ${q.text || ''}`;
-            if (q.type === 'group-tf' && Array.isArray(q.subQuestions) && q.subQuestions.length > 0) {
-              textBlock += '\nCác mệnh đề con (cần phân tích độ khó từng ý):';
-              q.subQuestions.forEach((sq, sIdx) => {
-                const letter = String.fromCharCode(97 + sIdx);
-                textBlock += `\n  - Ý ${letter}) [ID_SUB: ${sIdx}]: ${sq.text || ''}`;
-              });
-            } else if (Array.isArray(q.options) && q.options.length > 0) {
-              textBlock += `\nCác phương án: ${q.options
-                .map((opt, oIdx) => `${String.fromCharCode(65 + oIdx)}. ${opt}`)
-                .join(' | ')}`;
-            }
-            if (q.solution) {
-              textBlock += `\nLời giải / Hướng dẫn: ${q.solution.substring(0, 300)}`;
-            }
-            return textBlock;
+      if (batchList.length === 0) {
+        return res.json({ text: '[]' });
+      }
+
+      // Nén đầu vào & đầu ra bằng chỉ số nguyên (giảm ~55% input token & ~80% output token)
+      const questionsText = batchList
+        .map((q, idx) => {
+          let line = `${idx} [${q.type}]: ${truncateText(q.text, 240)}`;
+          if (q.type === 'group-tf' && Array.isArray(q.subQuestions) && q.subQuestions.length > 0) {
+            line +=
+              ' | ' +
+              q.subQuestions
+                .map((sq, sIdx) => `${String.fromCharCode(97 + sIdx)}) ${truncateText(sq.text, 85)}`)
+                .join(' ; ');
+          } else if (Array.isArray(q.options) && q.options.length > 0) {
+            line += ` | PA: ${truncateText(q.options.join('/'), 90)}`;
           }
-        )
-        .join('\n\n');
+          if (q.solution) {
+            line += ` | Giải: ${truncateText(q.solution, 100)}`;
+          }
+          return line;
+        })
+        .join('\n');
 
-      const prompt = `Bạn là chuyên gia thẩm định ma trận đề thi và khảo thí THPT Quốc gia môn ${subject} lớp ${grade}.
-Nhiệm vụ: Đọc kỹ đề bài, các ý hỏi và lời giải của ${batchList.length} câu hỏi dưới đây để phân tích tư duy và đánh giá chính xác mức độ nhận thức:
+      const prompt = `Gán mức độ nhận thức THPT môn ${subject} ${grade} cho ${batchList.length} câu:
+- B: Nhận biết (đọc trực tiếp, khái niệm/công thức 1 bước)
+- H: Thông hiểu (biến đổi 2-3 bước cơ bản, hiểu bản chất)
+- VD: Vận dụng (tổng hợp nhiều bước, bài toán thực tế)
+- VDC: Vận dụng cao (cực trị/tham số khó, phân loại 9-10)
+Với [group-tf]: phân tích độc lập từng ý a,b,c,d (KHÔNG rập khuôn a=B,b=H,c=VD,d=VDC) và trả thêm mảng "s" gồm đúng số phần tử ý con.
 
-THANG ĐO 4 MỨC ĐỘ NHẬN THỨC CHUẨN:
-- "B" (Biết / Nhận biết): Nhận diện khái niệm, công thức, định lý trực tiếp, đọc đồ thị/bảng số liệu trực quan 1 bước đơn giản.
-- "H" (Hiểu / Thông hiểu): Áp dụng công thức, giải phương trình/bất phương trình cơ bản, biến đổi suy luận 2-3 bước, hiểu bản chất định luật.
-- "VD" (Vận dụng): Phối hợp nhiều kiến thức, biến đổi tính toán tổng hợp, giải quyết bài toán thực tế mức độ trung bình khá.
-- "VDC" (Vận dụng cao): Bài toán cực trị/tham số khó, phân loại học sinh giỏi (mục tiêu 9-10 điểm), đòi hỏi kỹ thuật giải đặc biệt, biến đổi nhiều bước phức tạp.
+Câu hỏi:
+${questionsText}
 
-QUY TẮC ĐẶC BIỆT CHO CÂU HỎI ĐÚNG/SAI ("group-tf"):
-1. Đọc và phân tích ĐỘC LẬP từng mệnh đề a, b, c, d theo đúng độ phức tạp và lượng phép tính của từng ý.
-2. TUYỆT ĐỐI KHÔNG gán rập khuôn máy móc theo thứ tự a=B, b=H, c=VD, d=VDC. Phân bố mức độ thực tế tùy thuộc hoàn toàn vào nội dung từng ý (ví dụ: a:B, b:B, c:H, d:VD hoặc a:H, b:H, c:VD, d:VDC hoặc a:B, b:H, c:H, d:VD, v.v.).
-3. Trả về mảng "subQuestionLevels" với "index" tương ứng 0 (ý a), 1 (ý b), 2 (ý c), 3 (ý d) và "level" tương ứng ("B", "H", "VD", "VDC").
-4. Mức độ chung "level" của câu là mức độ chủ đạo của bài toán.
-
-DANH SÁCH CÂU HỎI:
-${questionsDetailedText}
-
-Hãy trả về JSON Array:
-[
-  {
-    "questionId": "ID_câu",
-    "level": "B" | "H" | "VD" | "VDC",
-    "subQuestionLevels": [
-      { "index": 0, "level": "B" | "H" | "VD" | "VDC" },
-      { "index": 1, "level": "B" | "H" | "VD" | "VDC" },
-      { "index": 2, "level": "B" | "H" | "VD" | "VDC" },
-      { "index": 3, "level": "B" | "H" | "VD" | "VDC" }
-    ]
-  }
-]`;
+Trả về JSON array [{"i": <chỉ số>, "l": "B"|"H"|"VD"|"VDC", "s": ["B","H",...]}].`;
 
       const response = await callGeminiWithRetryAndFallback(
         ai,
@@ -818,36 +894,40 @@ Hãy trả về JSON Array:
               items: {
                 type: Type.OBJECT,
                 properties: {
-                  questionId: { type: Type.STRING },
-                  level: {
-                    type: Type.STRING,
-                    enum: ['B', 'H', 'VD', 'VDC'],
-                  },
-                  subQuestionLevels: {
+                  i: { type: Type.INTEGER },
+                  l: { type: Type.STRING, enum: ['B', 'H', 'VD', 'VDC'] },
+                  s: {
                     type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        index: { type: Type.INTEGER },
-                        level: {
-                          type: Type.STRING,
-                          enum: ['B', 'H', 'VD', 'VDC'],
-                        },
-                      },
-                      required: ['index', 'level'],
-                    },
+                    nullable: true,
+                    items: { type: Type.STRING, enum: ['B', 'H', 'VD', 'VDC'] },
                   },
                 },
-                required: ['questionId', 'level'],
+                required: ['i', 'l'],
               },
             },
           },
         },
         FAST_CLASSIFY_MODELS,
-        { lowLatencyOnHydrogen: true }
+        { thinkingMode: 'minimal' }
       );
 
-      res.json({ text: response.text || '[]' });
+      const compact = safeParseJsonArray(response.text) as { i?: number; l?: string; s?: string[] }[];
+      const mapped = compact
+        .map((item) => {
+          const q = typeof item?.i === 'number' ? batchList[item.i] : undefined;
+          if (!q) return null;
+          const subQuestionLevels = Array.isArray(item.s)
+            ? item.s.map((lvl, idx) => ({ index: idx, level: lvl }))
+            : undefined;
+          return {
+            questionId: q.id,
+            level: item.l || 'H',
+            subQuestionLevels,
+          };
+        })
+        .filter(Boolean);
+
+      res.json({ text: JSON.stringify(mapped) });
     } catch (error: unknown) {
       res.status(500).json({ error: formatGeminiError(error) });
     }
