@@ -6,7 +6,7 @@ import {
   Target as TargetIcon, Plus, ImageIcon, Loader2, Lightbulb, Eye, ImageMinus, 
   ShieldAlert, ShieldCheck, Sparkles, Zap, Type as TypeIcon, X, Link as LinkIcon, 
   EyeOff, FileCode, GraduationCap, CheckSquare, Square, Users, Copy, Images, Check, Layers, ArrowRight,
-  Key, BookOpen, ClipboardPaste, PauseCircle, Cloud, CloudUpload, UploadCloud, HardDrive, Settings2, Folder, Crop, Download
+  BookOpen, ClipboardPaste, PauseCircle, Cloud, CloudUpload, UploadCloud, HardDrive, Settings2, Folder, Crop, Download
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import LatexText from '../LatexText';
@@ -108,8 +108,6 @@ interface QuizEditorProps {
     uploadingId: string | null;
     isAiLoading?: boolean;
     isSuperAdmin?: boolean;
-    customApiKey?: string;
-    onApiKeyChange?: (key: string) => void;
     onOpenPdfImageManager?: () => void;
     hasPdfFileForImageManager?: boolean;
 }
@@ -136,7 +134,6 @@ interface QuestionSectionProps {
     subject?: string;
     grade?: string;
     category?: string;
-    customApiKey?: string;
     onOpenStorageModal?: () => void;
 }
 
@@ -153,7 +150,6 @@ const QuestionSection: React.FC<QuestionSectionProps> = ({
     subject,
     grade,
     category,
-    customApiKey,
     onOpenStorageModal
 }) => {
     const [quickPoints, setQuickPoints] = useState(type === 'mcq' ? "0.25" : "1.0");
@@ -211,7 +207,7 @@ const QuestionSection: React.FC<QuestionSectionProps> = ({
 
         setSolvingQuestionId(qId);
         try {
-            const res = await solveQuestionWithAI(targetQ, subject || 'Vật lí', grade || '12', customApiKey);
+            const res = await solveQuestionWithAI(targetQ, subject || 'Vật lí', grade || '12');
             const nl = [...questions];
             const i = nl.findIndex(x => x.id === qId);
             if (i >= 0) {
@@ -1384,7 +1380,6 @@ export default function QuizEditor(props: QuizEditorProps) {
             return true;
         });
     }, [props.chapters, props.grade, props.subject]);
-    const [showKeyInput, setShowKeyInput] = useState(false);
     const [isAssigningChapters, setIsAssigningChapters] = useState(false);
     const [isAssigningLevels, setIsAssigningLevels] = useState(false);
     const [isSolvingBatch, setIsSolvingBatch] = useState(false);
@@ -1592,7 +1587,6 @@ export default function QuizEditor(props: QuizEditorProps) {
                 props.questions,
                 props.subject || 'Vật lí',
                 props.grade || '12',
-                props.customApiKey,
                 (prog: SolveProgressUpdate) => {
                     const timeStr = new Date().toLocaleTimeString('vi-VN');
                     setSolveTimelineProgress(prev => ({
@@ -1671,8 +1665,7 @@ export default function QuizEditor(props: QuizEditorProps) {
                 candidateChapters,
                 {
                     subject: props.subject,
-                    grade: String(props.grade),
-                    customApiKey: props.customApiKey
+                    grade: String(props.grade)
                 }
             );
 
@@ -1735,8 +1728,7 @@ export default function QuizEditor(props: QuizEditorProps) {
                 props.questions,
                 {
                     subject: props.subject,
-                    grade: String(props.grade),
-                    customApiKey: props.customApiKey
+                    grade: String(props.grade)
                 }
             );
 
@@ -1970,91 +1962,6 @@ export default function QuizEditor(props: QuizEditorProps) {
                                 <button onClick={handleConfirmTextExtract} className="flex-[2] py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl shadow-blue-200 hover:bg-black transition-all">Bắt đầu bóc tách</button>
                             </div>
                         </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Modal cấu hình Gemini API Key */}
-            {showKeyInput && props.onApiKeyChange && (
-                <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[2200] flex items-center justify-center p-4 animate-fade-in">
-                    <div className="bg-white w-full max-w-lg rounded-[2.5rem] shadow-2xl p-8 border-4 border-white space-y-6 animate-scale-up">
-                        <div className="flex items-center justify-between border-b pb-4">
-                            <div className="flex items-center gap-3">
-                                <div className="p-3 bg-blue-50 text-blue-600 rounded-2xl">
-                                    <Key size={22}/>
-                                </div>
-                                <div>
-                                    <h3 className="font-black text-slate-800 uppercase tracking-tight text-base">Cấu hình Gemini API Key</h3>
-                                    <p className="text-[10px] font-bold text-slate-400 uppercase">Dùng cho AI soạn đề & bóc tách PDF / Văn bản</p>
-                                </div>
-                            </div>
-                            <button 
-                                onClick={() => setShowKeyInput(false)}
-                                className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-slate-700 transition-colors"
-                            >
-                                <X size={20}/>
-                            </button>
-                        </div>
-
-                        <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                                    Mã API Key (AI Studio)
-                                </label>
-                                {props.customApiKey ? (
-                                    <span className="text-[9px] font-black uppercase text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 flex items-center gap-1">
-                                        <Check size={10}/> Đang kích hoạt
-                                    </span>
-                                ) : (
-                                    <span className="text-[9px] font-bold uppercase text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md">
-                                        {props.isSuperAdmin ? 'Đang dùng Key mặc định' : 'Chưa nhập Key'}
-                                    </span>
-                                )}
-                            </div>
-
-                            <div className="relative flex items-center">
-                                <input
-                                    type="text"
-                                    placeholder={props.isSuperAdmin ? "Mặc định dùng Key hệ thống (nhập để đổi)..." : "Dán mã AI Studio API Key vào đây..."}
-                                    value={props.customApiKey || ''}
-                                    onChange={e => props.onApiKeyChange?.(e.target.value)}
-                                    className="w-full bg-slate-50 border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-xs font-mono font-medium outline-none focus:border-blue-500 focus:bg-white transition-all text-slate-800"
-                                />
-                            </div>
-
-                            <div className="flex items-center justify-between text-[11px] pt-1">
-                                <a 
-                                    href="https://aistudio.google.com/app/apikey" 
-                                    target="_blank" 
-                                    rel="noreferrer"
-                                    className="text-blue-600 hover:underline font-bold flex items-center gap-1"
-                                >
-                                    <Sparkles size={12}/> Lấy API Key miễn phí tại Google AI Studio
-                                </a>
-                                {props.customApiKey && (
-                                    <button
-                                        type="button"
-                                        onClick={() => props.onApiKeyChange?.('')}
-                                        className="text-red-500 hover:text-red-700 font-bold hover:underline"
-                                    >
-                                        Xóa Key đã lưu
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-
-                        <div className="p-4 bg-blue-50/60 rounded-2xl border border-blue-100 text-[11px] text-slate-600 space-y-1">
-                            <p className="font-bold text-blue-900">💡 Lưu ý bảo mật:</p>
-                            <p>Key được lưu trực tiếp trên trình duyệt của riêng bạn. Mỗi giáo viên có thể dùng Key riêng mà không ảnh hưởng lẫn nhau.</p>
-                        </div>
-
-                        <button
-                            type="button"
-                            onClick={() => setShowKeyInput(false)}
-                            className="w-full py-3.5 bg-slate-900 hover:bg-black text-white rounded-2xl text-xs font-black uppercase tracking-wider transition-all shadow-lg active:scale-95"
-                        >
-                            Xác nhận & Đóng
-                        </button>
                     </div>
                 </div>
             )}
@@ -2380,22 +2287,6 @@ export default function QuizEditor(props: QuizEditorProps) {
                             </button>
                         )}
 
-                        {/* NÚT GEMINI API KEY */}
-                        {props.onApiKeyChange && (
-                            <button
-                                type="button"
-                                onClick={() => setShowKeyInput(true)}
-                                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-black uppercase border transition-all shadow-sm active:scale-95 ${
-                                    props.customApiKey 
-                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100' 
-                                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                                }`}
-                                title="Cấu hình Gemini API Key riêng"
-                            >
-                                <Key size={13} className={props.customApiKey ? "text-emerald-600" : "text-slate-500"}/>
-                                <span>{props.customApiKey ? "Key riêng: Đã bật" : "Gemini API Key"}</span>
-                            </button>
-                        )}
                     </div>
 
                     {/* Hàng tóm tắt thống kê tình trạng đề thi */}
@@ -2946,7 +2837,6 @@ export default function QuizEditor(props: QuizEditorProps) {
                 subject={props.subject}
                 grade={props.grade}
                 category={props.category}
-                customApiKey={props.customApiKey}
                 onOpenStorageModal={() => setIsStorageModalOpen(true)}
             />
             <QuestionSection 
@@ -2962,7 +2852,6 @@ export default function QuizEditor(props: QuizEditorProps) {
                 subject={props.subject}
                 grade={props.grade}
                 category={props.category}
-                customApiKey={props.customApiKey}
                 onOpenStorageModal={() => setIsStorageModalOpen(true)}
             />
             <QuestionSection 
@@ -2978,7 +2867,6 @@ export default function QuizEditor(props: QuizEditorProps) {
                 subject={props.subject}
                 grade={props.grade}
                 category={props.category}
-                customApiKey={props.customApiKey}
                 onOpenStorageModal={() => setIsStorageModalOpen(true)}
             />
 
