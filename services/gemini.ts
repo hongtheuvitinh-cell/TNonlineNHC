@@ -186,10 +186,22 @@ const postGeminiApi = async (endpoint: string, payload: unknown): Promise<string
 export const checkGeminiServerStatus = async (): Promise<boolean> => {
     try {
         const res = await fetch('/api/gemini/status');
-        if (!res.ok) return false;
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok) {
+            console.warn(`[Gemini Status] /api/gemini/status trả về HTTP ${res.status}`);
+            return false;
+        }
+        if (!contentType.includes('application/json')) {
+            console.warn(`[Gemini Status] /api/gemini/status không trả về JSON (${contentType}) — kiểm tra cấu hình Vercel rewrite/functions`);
+            return false;
+        }
         const data = await res.json();
+        if (!data?.ready) {
+            console.warn('[Gemini Status] Máy chủ chưa nhận được GEMINI_API_KEY / GEMINI_API_KEYS');
+        }
         return Boolean(data?.ready);
-    } catch {
+    } catch (err) {
+        console.warn('[Gemini Status] Lỗi gọi /api/gemini/status:', err);
         return false;
     }
 };

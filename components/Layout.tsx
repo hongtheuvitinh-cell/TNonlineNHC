@@ -1,8 +1,9 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User } from '../types';
 import { LogOut, GraduationCap, Key, XCircle, Database, Sparkles } from 'lucide-react';
 import { changePassword, isDatabaseConnected } from '../services/storage';
+import { checkGeminiServerStatus } from '../services/gemini';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -18,8 +19,15 @@ export default function Layout({ children, user, onLogout }: LayoutProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isOnline = isDatabaseConnected();
-  const rawKey = process.env.API_KEY;
-  const isAIReady = rawKey && rawKey !== "undefined" && rawKey.length > 10;
+  const [isAIReady, setIsAIReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    checkGeminiServerStatus().then(ready => {
+      if (active) setIsAIReady(ready);
+    });
+    return () => { active = false; };
+  }, []);
 
   const handleChangePass = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -105,7 +113,7 @@ export default function Layout({ children, user, onLogout }: LayoutProps) {
                   </div>
                   <div 
                     className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase border cursor-help ${isAIReady ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-red-50 text-red-700 border-red-200'}`}
-                    title={isAIReady ? "Hệ thống AI đã sẵn sàng" : "Thiếu API_KEY hoặc cần Redeploy lại trên Vercel"}
+                    title={isAIReady ? "Hệ thống AI đã sẵn sàng" : "Chưa cấu hình GEMINI_API_KEY trên máy chủ"}
                   >
                       <Sparkles size={12}/> {isAIReady ? 'AI Ready' : 'AI No Key'}
                   </div>
