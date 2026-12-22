@@ -6,7 +6,7 @@ import { isSameSubject } from '../../services/subjectUtils';
 import AIProgressTimelineModal, { TimelineStepItem } from './AIProgressTimelineModal';
 import { 
     Sparkles, Database, LayoutTemplate, Loader2, AlertTriangle, PlusCircle, 
-    FileUp, Key, Eye, EyeOff, Check, RotateCcw, ChevronDown, ChevronRight, 
+    FileUp, RotateCcw, ChevronDown, ChevronRight, 
     BookOpen, Layers, Info, FileText, CheckCircle2, X
 } from 'lucide-react';
 
@@ -37,8 +37,6 @@ interface AIRendererProps {
     }) => Promise<void>;
     isLoading?: boolean;
     hasQuestionsInEditor?: boolean;
-    customApiKey?: string;
-    onApiKeyChange?: (key: string) => void;
     isSuperAdmin?: boolean;
     onAddChapter?: (name: string, grade: Grade, subject?: string) => Promise<void>;
 }
@@ -67,8 +65,6 @@ export default function AIRenderer({
     onGenerate,
     isLoading = false,
     hasQuestionsInEditor = false,
-    customApiKey = '',
-    onApiKeyChange,
     isSuperAdmin = false,
     onAddChapter
 }: AIRendererProps) {
@@ -134,7 +130,6 @@ export default function AIRenderer({
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [statusMsg, setStatusMsg] = useState<string | null>(null);
     const [isInternalProcessing, setIsInternalProcessing] = useState(false);
-    const [showKeyInput, setShowKeyInput] = useState(false);
 
     // Tiến trình Timeline thời gian thực hiển thị trạng thái lấy dữ liệu hay soạn câu mới, mức độ nào
     const [timelineProgress, setTimelineProgress] = useState<{
@@ -498,7 +493,6 @@ export default function AIRenderer({
                     topic: `${currentSubject} ${grade}`,
                     promptAdditions: activeTab === 'prompt' ? promptAdditions : undefined,
                     pdfBase64: activeTab === 'pdf' ? (pdfBase64 || undefined) : undefined,
-                    customApiKey,
                     onProgress: (prog) => {
                         const levelNames: Record<string, string> = {
                             'B': 'Nhận biết',
@@ -664,7 +658,7 @@ export default function AIRenderer({
                             <div className="space-y-1">
                                 <p className="font-bold whitespace-pre-line leading-relaxed">{errorMsg}</p>
                                 <p className="text-[11px] text-red-600 font-medium">
-                                    💡 Gợi ý: Nếu hệ thống báo tải cao (503/429), bạn có thể đợi 5-10 giây rồi bấm tạo lại, hoặc bấm <b>"Gemini Key"</b> ở góc trên để cấu hình API Key riêng cho mình.
+                                    💡 Gợi ý: Nếu hệ thống báo tải cao (503/429), bạn có thể đợi 5-10 giây rồi bấm tạo lại.
                                 </p>
                             </div>
                         </div>
@@ -852,7 +846,7 @@ export default function AIRenderer({
                             </div>
                         </div>
 
-                        {/* Lối tắt vào Editor và Bank & Key */}
+                        {/* Lối tắt vào Editor và Bank */}
                         <div className="flex items-center gap-2 shrink-0">
                             {onOpenEditor && (
                                 <button
@@ -874,43 +868,9 @@ export default function AIRenderer({
                                     <span>VÀO BANK</span>
                                 </button>
                             )}
-                            {onApiKeyChange && (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowKeyInput(!showKeyInput)}
-                                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-black uppercase border transition-all shadow-sm active:scale-95 ${
-                                        customApiKey 
-                                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700' 
-                                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                                    }`}
-                                    title="Cấu hình Gemini API Key riêng"
-                                >
-                                    <Key size={13} className={customApiKey ? "text-emerald-600" : "text-slate-500"}/>
-                                    <span>{customApiKey ? "Key riêng: Bật" : "Gemini Key"}</span>
-                                </button>
-                            )}
                         </div>
                     </div>
                 </div>
-
-                {/* HỘP NHẬP API KEY NẾU BẬT */}
-                {showKeyInput && onApiKeyChange && (
-                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
-                        <div className="flex items-center justify-between">
-                            <label className="text-[10px] font-black uppercase text-slate-600 tracking-wider">
-                                Gemini API Key (dùng riêng cho tài khoản của bạn)
-                            </label>
-                            <span className="text-[9px] text-slate-400">Không ghi đè cấu hình của giáo viên khác</span>
-                        </div>
-                        <input
-                            type="password"
-                            value={customApiKey}
-                            onChange={e => onApiKeyChange(e.target.value)}
-                            placeholder="Nhập API Key từ Google AI Studio (AIzaSy...)"
-                            className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-medium outline-none focus:border-indigo-500"
-                        />
-                    </div>
-                )}
 
                 {/* THANH MẪU MA TRẬN NHANH & BỘ LỌC HIỂN THỊ */}
                 <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
