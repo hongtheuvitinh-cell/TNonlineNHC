@@ -897,94 +897,93 @@ export const classifyQuestionsIntoChapters = async (
     const chapterMapById = new Map(chapters.map(c => [c.id, c]));
     const chapterMapByName = new Map(chapters.map(c => [c.name.trim().toLowerCase(), c]));
 
-    const BATCH_SIZE = 25;
-    const batches: { batch: Question[]; offset: number }[] = [];
+    const BATCH_SIZE = 30;
     for (let i = 0; i < questionsNeedingAi.length; i += BATCH_SIZE) {
-        batches.push({ batch: questionsNeedingAi.slice(i, i + BATCH_SIZE), offset: i });
-    }
+        if (i > 0) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+        }
 
-    const CONCURRENCY = 3;
-    for (let w = 0; w < batches.length; w += CONCURRENCY) {
-        const wave = batches.slice(w, w + CONCURRENCY);
-        const waveResults = await Promise.all(
-            wave.map(async ({ batch, offset }) => {
-                const batchOut: QuestionChapterAssignment[] = [];
-                try {
-                    const textOutput = await postGeminiApi('/api/gemini/classify-chapters', {
-                        batch,
-                        chapters: effectiveChapters,
-                        subject: options?.subject,
-                        grade: options?.grade,
-                        offset,
-                    });
-                    const rawAssignments = safeParseJsonWithLatex(textOutput) || [];
+        const batch = questionsNeedingAi.slice(i, i + BATCH_SIZE);
+        const offset = i;
+        const slimBatch = batch.map(q => ({
+            id: q.id,
+            text: q.text,
+            options: q.options,
+            subQuestions: q.subQuestions?.map(sq => ({ text: sq.text }))
+        }));
 
-                    if (Array.isArray(rawAssignments)) {
-                        const batchResultMap = new Map<string, QuestionChapterAssignment>();
+        try {
+            const textOutput = await postGeminiApi('/api/gemini/classify-chapters', {
+                batch: slimBatch,
+                chapters: effectiveChapters,
+                subject: options?.subject,
+                grade: options?.grade,
+                offset,
+            });
+            const rawAssignments = safeParseJsonWithLatex(textOutput) || [];
 
-                        rawAssignments.forEach(item => {
-                            const qId = String(item.questionId || '').trim();
-                            let targetChapter = chapterMapById.get(item.chapterId);
-                            if (!targetChapter && item.chapterName) {
-                                const cNameLower = String(item.chapterName).trim().toLowerCase();
-                                targetChapter = chapterMapByName.get(cNameLower);
-                                if (!targetChapter) {
-                                    targetChapter = chapters.find(c => {
-                                        const raw = c.name.toLowerCase();
-                                        return raw.includes(cNameLower) || cNameLower.includes(raw);
-                                    });
-                                }
-                            }
+            if (Array.isArray(rawAssignments)) {
+                const batchResultMap = new Map<string, QuestionChapterAssignment>();
 
-                            if (targetChapter) {
-                                batchResultMap.set(qId, {
-                                    questionId: qId,
-                                    chapterId: targetChapter.id,
-                                    chapterName: targetChapter.name
-                                });
-                            }
-                        });
-
-                        batch.forEach(q => {
-                            const found = batchResultMap.get(q.id);
-                            if (found) {
-                                batchOut.push(found);
-                            } else {
-                                const fallbackMatch = detectChapterFast(q, chapters, options?.subject, options?.grade) || {
-                                    chapterId: chapters[0].id,
-                                    chapterName: chapters[0].name
-                                };
-                                batchOut.push({
-                                    questionId: q.id,
-                                    chapterId: fallbackMatch.chapterId || chapters[0].id,
-                                    chapterName: fallbackMatch.chapterName || chapters[0].name
-                                });
-                            }
-                        });
-                    }
-                } catch (err: any) {
-                    console.error(`Lỗi khi gán chương nhóm câu ${offset + 1}-${offset + batch.length}:`, err);
-                    const errStr = err?.message || String(err);
-                    if (errStr.includes('Lỗi 403') || errStr.includes('Lỗi 400') || errStr.includes('GEMINI_API_KEY')) {
-                        throw new Error(errStr);
+                rawAssignments.forEach(item => {
+                    const qId = String(item.questionId || '').trim();
+                    let targetChapter = chapterMapById.get(item.chapterId);
+                    if (!targetChapter && item.chapterName) {
+                        const cNameLower = String(item.chapterName).trim().toLowerCase();
+                        targetChapter = chapterMapByName.get(cNameLower);
+                        if (!targetChapter) {
+                            targetChapter = chapters.find(c => {
+                                const raw = c.name.toLowerCase();
+                                return raw.includes(cNameLower) || cNameLower.includes(raw);
+                            });
+                        }
                     }
 
-                    batch.forEach(q => {
+                    if (targetChapter) {
+                        batchResultMap.set(qId, {
+                            questionId: qId,
+                            chapterId: targetChapter.id,
+                            chapterName: targetChapter.name
+                        });
+                    }
+                });
+
+                batch.forEach(q => {
+                    const found = batchResultMap.get(q.id);
+                    if (found) {
+                        results.push(found);
+                    } else {
                         const fallbackMatch = detectChapterFast(q, chapters, options?.subject, options?.grade) || {
                             chapterId: chapters[0].id,
                             chapterName: chapters[0].name
                         };
-                        batchOut.push({
+                        results.push({
                             questionId: q.id,
                             chapterId: fallbackMatch.chapterId || chapters[0].id,
                             chapterName: fallbackMatch.chapterName || chapters[0].name
                         });
-                    });
-                }
-                return batchOut;
-            })
-        );
-        waveResults.forEach(items => results.push(...items));
+                    }
+                });
+            }
+        } catch (err: any) {
+            console.error(`Lỗi khi gán chương nhóm câu ${offset + 1}-${offset + batch.length}:`, err);
+            const errStr = err?.message || String(err);
+            if (errStr.includes('Lỗi 403') || errStr.includes('Lỗi 400') || errStr.includes('Lỗi 429') || errStr.includes('GEMINI_API_KEY')) {
+                throw new Error(errStr);
+            }
+
+            batch.forEach(q => {
+                const fallbackMatch = detectChapterFast(q, chapters, options?.subject, options?.grade) || {
+                    chapterId: chapters[0].id,
+                    chapterName: chapters[0].name
+                };
+                results.push({
+                    questionId: q.id,
+                    chapterId: fallbackMatch.chapterId || chapters[0].id,
+                    chapterName: fallbackMatch.chapterName || chapters[0].name
+                });
+            });
+        }
     }
 
     return results;
@@ -1090,13 +1089,25 @@ export const classifyQuestionsIntoLevels = async (
         return results;
     }
 
-    const BATCH_SIZE = 15;
+    const BATCH_SIZE = 20;
     for (let i = 0; i < questionsNeedingAi.length; i += BATCH_SIZE) {
+        if (i > 0) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+        }
+
         const batch = questionsNeedingAi.slice(i, i + BATCH_SIZE);
+        const slimBatch = batch.map(q => ({
+            id: q.id,
+            type: q.type,
+            text: q.text,
+            options: q.options,
+            subQuestions: q.subQuestions?.map(sq => ({ text: sq.text })),
+            solution: q.solution ? q.solution.slice(0, 120) : undefined
+        }));
 
         try {
             const textOutput = await postGeminiApi('/api/gemini/classify-levels', {
-                batch,
+                batch: slimBatch,
                 subject: options?.subject,
                 grade: options?.grade,
                 offset: i,
@@ -1123,6 +1134,10 @@ export const classifyQuestionsIntoLevels = async (
             }
         } catch (err: any) {
             console.warn("AI error during batch level classify:", err);
+            const errStr = err?.message || String(err);
+            if (errStr.includes('Lỗi 403') || errStr.includes('Lỗi 400') || errStr.includes('Lỗi 429') || errStr.includes('GEMINI_API_KEY')) {
+                throw new Error(errStr);
+            }
             batch.forEach(q => {
                 results.push({
                     questionId: q.id,
