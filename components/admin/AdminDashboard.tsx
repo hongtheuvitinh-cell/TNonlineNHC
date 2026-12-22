@@ -21,7 +21,7 @@ import {
   mergeNewQuestionsWithoutOverwritingOriginals,
   getStoredCopiedQuizOrigins
 } from '../../services/storage';
-import { generateQuizFromPrompt, parseQuestionsFromPDF, parseQuestionsFromText } from '../../services/gemini';
+import { generateQuizFromPrompt, parseQuestionsFromPDF, parseQuestionsFromText, checkGeminiServerStatus } from '../../services/gemini';
 import { normalizeFullText } from '../../services/vietnameseFixer';
 import { isSameSubject, STANDARD_SUBJECTS } from '../../services/subjectUtils';
 import { getCurrentAcademicYear, getQuizAcademicYear } from '../../services/academicUtils';
@@ -32,7 +32,7 @@ import Papa from 'papaparse';
 import { 
   LayoutDashboard, Users, BarChart3, ShieldAlert, Sparkles, FolderTree, 
   Plus, Database, Loader2, X, RefreshCw, AlertTriangle, FileUp, DatabaseZap, GraduationCap,
-  ShieldCheck, UserCheck, Key, Eye, EyeOff, Check, BookOpen, Server, HardDrive,
+  ShieldCheck, UserCheck, Eye, Check, BookOpen, Server, HardDrive,
   ChevronUp, ChevronDown, Cloud, Zap
 } from 'lucide-react';
 
@@ -299,29 +299,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
     }
   };
 
-  const [customApiKey, setCustomApiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem('eduquiz_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [isStorageModalOpen, setIsStorageModalOpen] = useState(false);
-
-  const handleApiKeyChange = (newKey: string) => {
-    setCustomApiKey(newKey);
-    try {
-      if (newKey.trim()) {
-        localStorage.setItem('eduquiz_gemini_api_key', newKey.trim());
-      } else {
-        localStorage.removeItem('eduquiz_gemini_api_key');
-      }
-    } catch (e) {
-      console.error("Lỗi lưu API Key vào LocalStorage:", e);
-    }
-  };
 
   const isSuperAdmin = currentUser?.role === 'superadmin';
 
@@ -1242,7 +1220,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
         part3Count: config.p3,
         matrix: config.matrix,
         pdfBase64: config.pdfBase64
-      }, customApiKey);
+      });
       
       if (config.target === 'editor') {
         const enriched = newQs.map(q => ({
@@ -1614,7 +1592,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
       reader.onload = async () => {
         try {
           const base64 = (reader.result as string).split(',')[1];
-          const newQs = await parseQuestionsFromPDF(base64, customApiKey, withSolution);
+          const newQs = await parseQuestionsFromPDF(base64, withSolution);
           setQuestions([...questions, ...newQs]);
           showAlert(
             "Thành công",
@@ -1638,7 +1616,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
       if (!text.trim()) return;
       setIsAiLoading(true);
       try {
-          const newQs = await parseQuestionsFromText(text, customApiKey, withSolution);
+          const newQs = await parseQuestionsFromText(text, withSolution);
           setQuestions([...questions, ...newQs]);
           showAlert(
             "Thành công",
@@ -2065,8 +2043,15 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
   }, []);
 
   const dbConnected = isDatabaseConnected();
-  const rawKey = process.env.API_KEY;
-  const isAIReady = Boolean(rawKey && rawKey !== "undefined" && rawKey.length > 10);
+  const [isAIReady, setIsAIReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    checkGeminiServerStatus().then(ready => {
+      if (active) setIsAIReady(ready);
+    });
+    return () => { active = false; };
+  }, []);
 
   return (
     <div className="h-full bg-white flex overflow-hidden min-h-0 flex-1">
@@ -2319,8 +2304,6 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
                     }}
                     onPdfExtract={handlePdfExtract} onTextExtract={handleTextExtract} onUploadImage={handleUploadImage} uploadingId={uploadingId} isAiLoading={isAiLoading}
                     isSuperAdmin={isSuperAdmin}
-                    customApiKey={customApiKey}
-                    onApiKeyChange={handleApiKeyChange}
                     onOpenPdfImageManager={() => setIsPdfImageManagerOpen(true)}
                     hasPdfFileForImageManager={Boolean(lastUploadedPdfFile || pendingPdfFile)}
                 />
@@ -2330,20 +2313,6 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
                 <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                    <h1 className="text-xl font-black text-slate-800 uppercase italic">QUẢN LÝ ĐỀ THI</h1>
                    <div className="flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setIsApiKeyModalOpen(true)}
-                        className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl font-black uppercase text-[10px] border transition-all shadow-sm active:scale-95 ${
-                          customApiKey 
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100' 
-                            : 'bg-white border-2 border-slate-200 text-slate-600 hover:bg-slate-50 hover:border-slate-300'
-                        }`}
-                        title="Cấu hình Gemini API Key cho AI soạn đề"
-                      >
-                        <Key size={14} className={customApiKey ? "text-emerald-600" : "text-slate-400"} />
-                        <span>{customApiKey ? "Key riêng: Đang bật" : "Gemini API Key"}</span>
-                        {customApiKey && <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-0.5"></span>}
-                      </button>
 
                       <button
                         type="button"
@@ -2526,8 +2495,6 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
                     onGenerate={handleAiGenerate}
                     isLoading={isAiLoading}
                     hasQuestionsInEditor={questions.length > 0}
-                    customApiKey={customApiKey}
-                    onApiKeyChange={handleApiKeyChange}
                     isSuperAdmin={isSuperAdmin}
                     onAddChapter={async (name, g, s) => {
                       await saveChapter({
@@ -2714,7 +2681,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
               </div>
               <div 
                 className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase border cursor-help ${isAIReady ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-red-50 text-red-700 border-red-200'}`}
-                title={isAIReady ? "Hệ thống AI đã sẵn sàng" : "Thiếu API_KEY hoặc cần Redeploy lại trên Vercel"}
+                title={isAIReady ? "Hệ thống AI đã sẵn sàng" : "Chưa cấu hình GEMINI_API_KEY trên máy chủ"}
               >
                 <Sparkles size={12}/> {isAIReady ? 'AI Ready' : 'AI No Key'}
               </div>
@@ -2846,102 +2813,6 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
                   </button>
                 </div>
              </div>
-        </div>
-      )}
-
-      {/* Gemini API Key Configuration Modal */}
-      {isApiKeyModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[5000] flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white max-w-lg w-full rounded-[2.5rem] border-4 border-white shadow-2xl p-8 overflow-hidden animate-scale-up space-y-6">
-            <div className="flex items-center justify-between border-b pb-4">
-              <div className="flex items-center gap-3">
-                <div className="p-3 bg-blue-50 text-blue-600 rounded-2xl">
-                  <Key size={22} />
-                </div>
-                <div>
-                  <h3 className="font-black text-slate-800 uppercase tracking-tight text-base">Cấu hình Gemini API Key</h3>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Dùng cho AI soạn đề & bóc tách PDF / Văn bản</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setIsApiKeyModalOpen(false)}
-                className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-slate-700 transition-colors"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                  Mã API Key (AI Studio)
-                </label>
-                {customApiKey ? (
-                  <span className="text-[9px] font-black uppercase text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 flex items-center gap-1">
-                    <Check size={10} /> Đang dùng Key riêng
-                  </span>
-                ) : (
-                  <span className="text-[9px] font-bold uppercase text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md">
-                    {isSuperAdmin ? 'Đang dùng Key mặc định' : 'Chưa cài Key'}
-                  </span>
-                )}
-              </div>
-
-              <div className="relative flex items-center">
-                <input
-                  type={showApiKey ? "text" : "password"}
-                  placeholder={isSuperAdmin ? "Mặc định dùng Key hệ thống (nhập để đổi)..." : "Dán mã AI Studio API Key vào đây..."}
-                  value={customApiKey}
-                  onChange={(e) => handleApiKeyChange(e.target.value)}
-                  className="w-full bg-slate-50 border-2 border-slate-200 rounded-2xl px-4 py-3.5 pr-20 text-xs font-mono font-medium outline-none focus:border-blue-500 focus:bg-white transition-all text-slate-800"
-                />
-                <div className="absolute right-2 flex items-center gap-1">
-                  {customApiKey && (
-                    <button
-                      type="button"
-                      onClick={() => handleApiKeyChange('')}
-                      className="text-[9px] font-bold text-red-500 hover:bg-red-50 px-2 py-1 rounded transition-colors"
-                      title="Xóa Key"
-                    >
-                      Xóa
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey(!showApiKey)}
-                    className="p-1.5 text-slate-400 hover:text-slate-700 transition-colors"
-                    title={showApiKey ? "Ẩn Key" : "Hiện Key"}
-                  >
-                    {showApiKey ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] pt-1">
-                <a 
-                  href="https://aistudio.google.com/app/apikey" 
-                  target="_blank" 
-                  rel="noreferrer"
-                  className="text-blue-600 hover:underline font-bold flex items-center gap-1"
-                >
-                  <Sparkles size={12} /> Lấy API Key miễn phí tại Google AI Studio
-                </a>
-              </div>
-            </div>
-
-            <div className="p-4 bg-blue-50/60 rounded-2xl border border-blue-100 text-[11px] text-slate-600 space-y-1">
-              <p className="font-bold text-blue-900">💡 Lưu ý quan trọng:</p>
-              <p>Key được lưu an toàn trên trình duyệt cá nhân của bạn. Không ảnh hưởng và không can thiệp đến tài khoản của các giáo viên khác.</p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsApiKeyModalOpen(false)}
-              className="w-full py-3.5 bg-slate-900 hover:bg-black text-white rounded-2xl text-xs font-black uppercase tracking-wider transition-all shadow-lg active:scale-95"
-            >
-              Lưu & Đóng
-            </button>
-          </div>
         </div>
       )}
 
