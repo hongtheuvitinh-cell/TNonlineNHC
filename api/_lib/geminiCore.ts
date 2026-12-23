@@ -334,13 +334,13 @@ const buildExtractionInstruction = (withSolution: boolean = true) => `Bạn là 
     - KHÔNG viết văn rườm rà, giải thích lòng vòng lan man.` : `2. KHÔNG TẠO LỜI GIẢI CHI TIẾT (QUAN TRỌNG): Để trường 'solution' là chuỗi rỗng "" hoặc null cho tất cả các câu hỏi. Vẫn BẮT BUỘC phải điền đáp án đúng 'correctAnswer' chính xác 100% (cho câu MCQ, GROUP-TF và SHORT) nhưng TUYỆT ĐỐI KHÔNG viết lời giải giải thích.`}
 
     1. MCQ (Trắc nghiệm 4 lựa chọn):
-    - 'correctAnswer': BẮT BUỘC là nội dung chính xác của phương án đúng (không kèm nhãn A, B, C, D).
+    - 'correctAnswer': BẮT BUỘC ĐIỀN (tuyệt đối không để trống/null) và PHẢI copy CHÍNH XÁC từng ký tự của phương án đúng trong mảng 'options' (không kèm nhãn A, B, C, D và không thêm dấu chấm thừa ở cuối).
     ${withSolution ? `- 'solution': Trình bày bằng gạch đầu dòng:
         - Áp dụng công thức: [Công thức] = [Kết quả].
         - Chọn đáp án: [Nội dung phương án đúng].` : `- 'solution': Để chuỗi rỗng "".`}
 
     2. GROUP-TF (Trắc nghiệm Đúng/Sai):
-    - 'subQuestions': BẮT BUỘC có đủ 4 ý (a, b, c, d). Mỗi ý gồm 'text', 'correctAnswer' ("True" hoặc "False") và 'level' ("B"|"H"|"VD"|"VDC").
+    - 'subQuestions': BẮT BUỘC có đủ 4 ý (a, b, c, d). Mỗi ý gồm 'text', 'correctAnswer' ("True" hoặc "False" — phải khớp đúng với Đúng/Sai trong lời giải) và 'level' ("B"|"H"|"VD"|"VDC").
     ${withSolution ? `- 'solution': BẮT BUỘC trình bày theo 4 ý a, b, c, d dạng gạch đầu dòng ngắn gọn:
         - a) Đúng. Vì [Công thức] = [Kết quả].
         - b) Sai. Vì [Công thức] = [Kết quả đúng].
