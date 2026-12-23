@@ -459,16 +459,36 @@ const QuestionSection: React.FC<QuestionSectionProps> = ({
     const stripLabel = (text: string): string => {
         if (!text) return "";
         let cleaned = text.trim();
-        const labelRegex = /^(\*?[A-Za-z0-9][\.\)\/\-:\s]\s*)/g;
-        while (labelRegex.test(cleaned)) {
+        const labelRegex = /^\*?\s*(?:[A-Da-d][\.\)\/:]|(?:\d{1,2})[\.\)\/:])\s+/;
+        let guard = 0;
+        while (labelRegex.test(cleaned) && guard < 3) {
             cleaned = cleaned.replace(labelRegex, "").trim();
+            guard++;
         }
         return cleaned;
     };
 
+    const normalizeAnsText = (text: string): string => {
+        return stripLabel(text)
+            .replace(/\$/g, '')
+            .replace(/\s+/g, ' ')
+            .replace(/[.,;:\s]+$/g, '')
+            .trim()
+            .toLowerCase();
+    };
+
     const isCorrectMCQ = (q: Question, opt: string) => {
         if (!q.correctAnswer || !opt) return false;
-        return stripLabel(q.correctAnswer) === stripLabel(opt);
+        const normAns = normalizeAnsText(q.correctAnswer);
+        const normOpt = normalizeAnsText(opt);
+        if (normAns && normAns === normOpt) return true;
+        // Dự phòng trường hợp correctAnswer chỉ lưu chữ cái A/B/C/D
+        const letterMatch = q.correctAnswer.trim().match(/^(?:đáp\s*án\s*)?([A-D])\.?$/i);
+        if (letterMatch && q.options) {
+            const idx = letterMatch[1].toUpperCase().charCodeAt(0) - 65;
+            return q.options[idx] === opt;
+        }
+        return false;
     };
 
     // Helper: Tìm các câu đang dùng 1 ảnh cụ thể
