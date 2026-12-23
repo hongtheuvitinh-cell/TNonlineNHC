@@ -70,19 +70,124 @@ const extractLevelFromText = (text: string): { cleanText: string; level?: Questi
 const stripOptionLabel = (text: string): string => {
     if (!text) return "";
     let cleaned = normalizeFullText(text.trim());
-    const labelRegex = /^(\*?[A-Za-z0-9][\.\)\/\-:\s]\s*)/g;
+    // Chỉ xóa nhãn phương án/ý thực sự có dấu phân cách (A., B), *C., a), 1.)
+    // Tuyệt đối không xóa số/biến đứng trước khoảng trắng như "2 m/s", "4 kg", "A = 5"
+    const labelRegex = /^\*?\s*(?:[A-Da-d][\.\)\/:]|(?:\d{1,2})[\.\)\/:])\s+/;
 
-    while (labelRegex.test(cleaned)) {
+    let guard = 0;
+    while (labelRegex.test(cleaned) && guard < 3) {
         cleaned = cleaned.replace(labelRegex, "").trim();
+        guard++;
     }
     return cleanLatexTextTags(cleaned);
+};
+
+const normalizeForAnswerMatch = (text: string): string => {
+    if (!text) return "";
+    return stripOptionLabel(String(text))
+        .replace(/\\\(|\\\)/g, '$')
+        .replace(/\\\[|\\\]/g, '$')
+        .replace(/\$/g, '')
+        .replace(/[\s]+/g, ' ')
+        .replace(/[.,;:\s]+$/g, '')
+        .trim()
+        .toLowerCase();
+};
+
+const extractOptionIndexFromLabel = (text: string): number | null => {
+    if (!text) return null;
+    const trimmed = String(text).trim();
+    // Chỉ nhận dạng chữ cái A-D khi thực sự là nhãn đáp án: "A", "B.", "C)", "Đáp án: D", "Chọn B."
+    const standalone = trimmed.match(/^\*?\s*([A-D])\s*(?:[\.\)\/:])?$/i);
+    if (standalone) {
+        return standalone[1].toUpperCase().charCodeAt(0) - 65;
+    }
+    const prefixed = trimmed.match(/^(?:đáp\s*án(?:\s*đúng)?|chọn(?:\s*đáp\s*án)?|câu\s*\d+[:\s]*)\s*[:\-]?\s*\*?\s*([A-D])(?:\s*[\.\)\/:]|\s|$)/i);
+    if (prefixed) {
+        return prefixed[1].toUpperCase().charCodeAt(0) - 65;
+    }
+    const leadingLabel = trimmed.match(/^\*?\s*([A-D])[\.\)\/:]\s+\S/);
+    if (leadingLabel) {
+        return leadingLabel[1].toUpperCase().charCodeAt(0) - 65;
+    }
+    return null;
+};
+
+const matchMcqOption = (candidate: string, strippedOptions: string[], rawOptions?: string[]): string | undefined => {
+    if (!candidate || strippedOptions.length === 0) return undefined;
+
+    // 1. Khớp chính xác theo nội dung đã chuẩn hóa (bỏ dấu $, khoảng trắng thừa, dấu chấm cuối)
+    const normCand = normalizeForAnswerMatch(candidate);
+    if (normCand) {
+        const exact = strippedOptions.find(opt => normalizeForAnswerMatch(opt) === normCand);
+        if (exact !== undefined) return exact;
+    }
+
+    // 2. Nếu candidate là nhãn A/B/C/D ("B", "Đáp án B", "B. ...") -> lấy đúng option theo chỉ số
+    const labelIdx = extractOptionIndexFromLabel(candidate);
+    if (labelIdx !== null && labelIdx >= 0 && labelIdx < strippedOptions.length) {
+        return strippedOptions[labelIdx];
+    }
+
+    // 3. Nếu rawOptions có nhãn A./B./C./D. và candidate khớp nhãn
+    if (rawOptions && labelIdx !== null && rawOptions[labelIdx]) {
+        return stripOptionLabel(rawOptions[labelIdx]);
+    }
+
+    // 4. Khớp gần đúng (chứa nhau) nếu chuỗi đủ dài
+    if (normCand.length >= 2) {
+        const fuzzy = strippedOptions.find(opt => {
+            const normOpt = normalizeForAnswerMatch(opt);
+            return normOpt.length > 0 && (normOpt.includes(normCand) || normCand.includes(normOpt));
+        });
+        if (fuzzy !== undefined) return fuzzy;
+    }
+
+    return undefined;
+};
+
+const recoverMcqAnswerFromSolution = (solution: string, strippedOptions: string[], rawOptions?: string[]): string | undefined => {
+    if (!solution || strippedOptions.length === 0) return undefined;
+    const patterns = [
+        /(?:chọn\s*đáp\s*án|đáp\s*án\s*đúng|đáp\s*án|kết\s*luận\s*chọn)\s*[:\-]?\s*([^\n\r]+)/gi,
+        /(?:vậy\s*chọn|do\s*đó\s*chọn|suy\s*ra\s*chọn|chọn)\s*[:\-]?\s*\*?\s*([A-D])(?:\s*[\.\)\/:]|\s|$)/gi,
+    ];
+    for (const regex of patterns) {
+        const matches = [...solution.matchAll(regex)];
+        for (let m = matches.length - 1; m >= 0; m--) {
+            const captured = (matches[m][1] || '').replace(/[.\s]+$/g, '').trim();
+            const matched = matchMcqOption(captured, strippedOptions, rawOptions);
+            if (matched !== undefined) return matched;
+        }
+    }
+    return undefined;
+};
+
+const recoverShortAnswerFromSolution = (solution: string): string => {
+    if (!solution) return "";
+    const match = solution.match(/(?:đáp\s*số|đáp\s*án|kết\s*quả)\s*[:\-]?\s*\$?\s*([\-+]?\d+(?:[.,]\d+)?)/i);
+    if (match && match[1]) {
+        return match[1].trim();
+    }
+    return "";
+};
+
+const recoverSubQuestionTfFromSolution = (solution: string, subIndex: number): 'True' | 'False' | undefined => {
+    if (!solution) return undefined;
+    const letter = String.fromCharCode(97 + subIndex);
+    const regex = new RegExp(`(?:^|[\\n\\r\\-])\\s*${letter}\\)\\s*(đúng|sai|true|false)`, 'i');
+    const match = solution.match(regex);
+    if (!match) return undefined;
+    const val = match[1].toLowerCase();
+    return (val === 'đúng' || val === 'true') ? 'True' : 'False';
 };
 
 const processAIQuestions = (rawData: any[]): Question[] => {
     return rawData.map((item: any) => {
         const type = item.type?.toLowerCase() || 'mcq';
-        const strippedOptions = item.options ? item.options.map((opt: string) => stripOptionLabel(opt)) : (type === 'mcq' ? [] : undefined);
-        let finalCorrectAnswer = item.correctAnswer ? cleanLatexTextTags(String(item.correctAnswer)) : item.correctAnswer;
+        const rawOptions: string[] | undefined = Array.isArray(item.options) ? item.options.map((o: any) => String(o ?? '')) : undefined;
+        const strippedOptions = rawOptions ? rawOptions.map((opt: string) => stripOptionLabel(opt)) : (type === 'mcq' ? [] : undefined);
+        let finalCorrectAnswer = item.correctAnswer ? cleanLatexTextTags(String(item.correctAnswer)).trim() : "";
 
         let extractedPassage = (
             item.groupPassage ||
@@ -109,37 +214,27 @@ const processAIQuestions = (rawData: any[]): Question[] => {
         let finalLevel = normalizeLevel(item.level) || extractedMain.level;
         let cleanedSolution = normalizeFullText(item.solution || "");
 
-        if (type === 'mcq' && item.correctAnswer && item.options) {
-            let ansText = item.correctAnswer.trim();
-            const matchLabel = ansText.match(/(?:Đáp án|Chọn|Câu\s*\d+[:\s]*|^)\s*([A-D])(?:\.|\s|$)/i);
-
-            if (matchLabel) {
-                const label = matchLabel[1].toUpperCase();
-                const index = label.charCodeAt(0) - 65;
-                if (item.options[index]) {
-                    finalCorrectAnswer = stripOptionLabel(item.options[index]);
+        if (type === 'mcq' && strippedOptions && strippedOptions.length > 0) {
+            const matchedFromField = finalCorrectAnswer
+                ? matchMcqOption(finalCorrectAnswer, strippedOptions, rawOptions)
+                : undefined;
+            if (matchedFromField !== undefined) {
+                finalCorrectAnswer = matchedFromField;
+            } else {
+                const recovered = recoverMcqAnswerFromSolution(cleanedSolution, strippedOptions, rawOptions);
+                if (recovered !== undefined) {
+                    finalCorrectAnswer = recovered;
+                } else if (finalCorrectAnswer) {
+                    finalCorrectAnswer = stripOptionLabel(finalCorrectAnswer);
                 }
-            } else {
-                finalCorrectAnswer = stripOptionLabel(ansText);
-            }
-        }
-
-        if (type === 'mcq' && strippedOptions && finalCorrectAnswer) {
-            const cleanAns = stripOptionLabel(finalCorrectAnswer);
-            const exactMatch = strippedOptions.find((opt: string) => stripOptionLabel(opt) === cleanAns);
-            if (exactMatch) {
-                finalCorrectAnswer = exactMatch;
-            } else {
-                const fuzzyMatch = strippedOptions.find((opt: string) => {
-                    const cleanOpt = stripOptionLabel(opt);
-                    return cleanOpt.includes(cleanAns) || cleanAns.includes(cleanOpt);
-                });
-                if (fuzzyMatch) finalCorrectAnswer = fuzzyMatch;
             }
         }
 
         if (type === 'short') {
             finalCorrectAnswer = item.correctAnswer?.toString().trim() || "";
+            if (!finalCorrectAnswer) {
+                finalCorrectAnswer = recoverShortAnswerFromSolution(cleanedSolution);
+            }
         }
 
         return {
@@ -155,14 +250,23 @@ const processAIQuestions = (rawData: any[]): Question[] => {
             points: item.points || (type === 'mcq' ? 0.25 : type === 'group-tf' ? 1.0 : 0.5),
             options: strippedOptions,
             correctAnswer: finalCorrectAnswer,
-            subQuestions: item.subQuestions ? item.subQuestions.map((sq: any) => {
+            subQuestions: item.subQuestions ? item.subQuestions.map((sq: any, sqIdx: number) => {
                 const sqExtract = extractLevelFromText(sq.text || "");
+                const rawSqAns = sq.correctAnswer !== undefined && sq.correctAnswer !== null ? String(sq.correctAnswer).trim() : '';
+                let resolvedSqAns: 'True' | 'False';
+                if (rawSqAns === 'True' || rawSqAns === 'Đúng' || rawSqAns === 'Đ' || rawSqAns === 'T' || rawSqAns === 'true' || rawSqAns === '1') {
+                    resolvedSqAns = 'True';
+                } else if (rawSqAns === 'False' || rawSqAns === 'Sai' || rawSqAns === 'S' || rawSqAns === 'F' || rawSqAns === 'false' || rawSqAns === '0') {
+                    resolvedSqAns = 'False';
+                } else {
+                    resolvedSqAns = recoverSubQuestionTfFromSolution(cleanedSolution, sqIdx) || 'False';
+                }
                 return {
                     ...sq,
                     id: uuidv4(),
                     text: stripOptionLabel(sqExtract.cleanText),
                     level: normalizeLevel(sq.level) || sqExtract.level,
-                    correctAnswer: (sq.correctAnswer === 'True' || sq.correctAnswer === 'Đúng' || sq.correctAnswer === 'Đ' || sq.correctAnswer === 'T' || sq.correctAnswer === 'true' || sq.correctAnswer === '1') ? 'True' : 'False'
+                    correctAnswer: resolvedSqAns
                 };
             }) : undefined
         };
@@ -458,8 +562,10 @@ export const parseQuestionsFromJSON = (input: string | any): { questions: Questi
                 let ans = sq.correctAnswer ?? sq.answer ?? sq.dap_an ?? sq.isTrue ?? sq.isCorrect ?? sq.correct ?? sq.correct_answer;
                 if (ans === true || ans === 'True' || ans === 'true' || ans === 'Đ' || ans === 'Đúng' || ans === '1') {
                     ans = 'True';
-                } else {
+                } else if (ans === false || ans === 'False' || ans === 'false' || ans === 'S' || ans === 'Sai' || ans === '0' || ans === 'F') {
                     ans = 'False';
+                } else {
+                    ans = '';
                 }
                 const sqText = sq.text || sq.content || sq.noi_dung || sq.question || '';
                 const sqLevel = normalizeLevel(sq.level || sq.muc_do || sq.do_kho);
